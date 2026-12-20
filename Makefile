@@ -9,22 +9,23 @@ COMMON_OBJS := $(BUILD_DIR)/topology.o
 LOCK_SRCS  := $(wildcard src/locks/*.c)
 LOCK_OBJS  := $(patsubst src/locks/%.c,$(BUILD_DIR)/locks/%.o,$(LOCK_SRCS))
 
-BENCH_OBJS := $(BUILD_DIR)/bench/bench.o \
-              $(BUILD_DIR)/bench/stats.o \
-              $(BUILD_DIR)/bench/histogram.o
+BENCH_OBJS := $(BUILD_DIR)/bench_obj/bench.o \
+              $(BUILD_DIR)/bench_obj/stats.o \
+              $(BUILD_DIR)/bench_obj/histogram.o
 
-BENCH_BIN  := $(BUILD_DIR)/bench_runner
+BENCH_BIN  := $(BUILD_DIR)/bench
 TEST_BINS  := $(BUILD_DIR)/test_topology \
               $(BUILD_DIR)/test_counter \
               $(BUILD_DIR)/test_mutex_exclusion
 
 HEADERS    := $(wildcard include/*.h)
+BENCH_HDRS := $(wildcard src/bench/*.h)
 
 .PHONY: all test bench clean
 
 all: $(BENCH_BIN) $(TEST_BINS)
 
-$(BUILD_DIR) $(BUILD_DIR)/locks $(BUILD_DIR)/bench:
+$(BUILD_DIR) $(BUILD_DIR)/locks $(BUILD_DIR)/bench_obj:
 	mkdir -p $@
 
 $(BUILD_DIR)/topology.o: src/topology.c $(HEADERS) | $(BUILD_DIR)
@@ -33,7 +34,7 @@ $(BUILD_DIR)/topology.o: src/topology.c $(HEADERS) | $(BUILD_DIR)
 $(BUILD_DIR)/locks/%.o: src/locks/%.c $(HEADERS) | $(BUILD_DIR)/locks
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/bench/%.o: src/bench/%.c $(HEADERS) | $(BUILD_DIR)/bench
+$(BUILD_DIR)/bench_obj/%.o: src/bench/%.c $(HEADERS) $(BENCH_HDRS) | $(BUILD_DIR)/bench_obj
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BENCH_BIN): $(BENCH_OBJS) $(LOCK_OBJS) $(COMMON_OBJS)
@@ -70,7 +71,7 @@ test: $(TEST_BINS)
 	./$(BUILD_DIR)/test_mutex_exclusion
 
 bench: $(BENCH_BIN)
-	./$(BENCH_BIN)
+	./$(BENCH_BIN) --lock mcs --threads 4 --cs 100 --ncs 100 --duration 1 --runs 1 --warmup 0.2
 
 clean:
 	rm -rf $(BUILD_DIR)
