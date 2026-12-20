@@ -1,6 +1,7 @@
-CC      := gcc
-CFLAGS  := -O2 -Wall -Wextra -pthread -std=c11 -D_GNU_SOURCE -Iinclude
-LDFLAGS := -pthread -lnuma
+CC          := gcc
+ADAPT_FLAGS ?=
+CFLAGS      := -O2 -Wall -Wextra -pthread -std=c11 -D_GNU_SOURCE -Iinclude $(ADAPT_FLAGS)
+LDFLAGS     := -pthread -lnuma
 
 BUILD_DIR := build
 
@@ -68,6 +69,12 @@ test: $(TEST_BINS)
 	./$(BUILD_DIR)/test_counter cna 12 200000
 	./$(BUILD_DIR)/test_counter cna 16 500
 	./$(BUILD_DIR)/test_counter cna 32 200
+	./$(BUILD_DIR)/test_counter adaptive_cna 2 200000
+	./$(BUILD_DIR)/test_counter adaptive_cna 4 200000
+	./$(BUILD_DIR)/test_counter adaptive_cna 8 200000
+	./$(BUILD_DIR)/test_counter adaptive_cna 12 200000
+	./$(BUILD_DIR)/test_counter adaptive_cna 16 500
+	./$(BUILD_DIR)/test_counter adaptive_cna 32 200
 	./$(BUILD_DIR)/test_mutex_exclusion
 
 bench: $(BENCH_BIN)
