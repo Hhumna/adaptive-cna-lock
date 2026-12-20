@@ -16,6 +16,7 @@ BENCH_OBJS := $(BUILD_DIR)/bench_obj/bench.o \
 
 BENCH_BIN   := $(BUILD_DIR)/bench
 IPC_BIN     := $(BUILD_DIR)/ipc_bench
+DEMO_BIN    := $(BUILD_DIR)/demo_deadlock
 TEST_BINS   := $(BUILD_DIR)/test_topology \
                $(BUILD_DIR)/test_counter \
                $(BUILD_DIR)/test_mutex_exclusion
@@ -23,14 +24,17 @@ TEST_BINS   := $(BUILD_DIR)/test_topology \
 HEADERS    := $(wildcard include/*.h)
 BENCH_HDRS := $(wildcard src/bench/*.h)
 
-.PHONY: all test bench ipc clean
+.PHONY: all test bench ipc debug-demo clean
 
-all: $(BENCH_BIN) $(IPC_BIN) $(TEST_BINS)
+all: $(BENCH_BIN) $(IPC_BIN) $(DEMO_BIN) $(TEST_BINS)
 
 $(BUILD_DIR) $(BUILD_DIR)/locks $(BUILD_DIR)/bench_obj:
 	mkdir -p $@
 
 $(BUILD_DIR)/topology.o: src/topology.c $(HEADERS) | $(BUILD_DIR)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/lock_debug.o: src/lock_debug.c $(HEADERS) | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/locks/%.o: src/locks/%.c $(HEADERS) | $(BUILD_DIR)/locks
@@ -44,6 +48,9 @@ $(BENCH_BIN): $(BENCH_OBJS) $(LOCK_OBJS) $(COMMON_OBJS)
 
 $(IPC_BIN): $(BUILD_DIR)/bench_obj/ipc_bench.o $(BUILD_DIR)/bench_obj/stats.o $(BUILD_DIR)/bench_obj/histogram.o $(COMMON_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) -lrt
+
+$(DEMO_BIN): tests/demo_deadlock.c $(BUILD_DIR)/lock_debug.o $(LOCK_OBJS) $(COMMON_OBJS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
 
 $(BUILD_DIR)/test_topology: tests/test_topology.c $(COMMON_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
@@ -91,6 +98,14 @@ ipc: $(IPC_BIN)
 	./$(IPC_BIN) --lock mcs --procs 8 --verify 100000
 	./$(IPC_BIN) --lock cna --procs 8 --verify 100000
 	./$(IPC_BIN) --lock adaptive_cna --procs 8 --verify 100000
+
+debug-demo: $(DEMO_BIN)
+	@echo "=== 1. Plain AdaptiveCNA (expects deadlock / timeout exit=124) ==="
+	-timeout 1 ./$(DEMO_BIN) plain; echo "plain exit=$$?"
+	@echo "=== 2. Lock-order cycle detector ==="
+	./$(DEMO_BIN) detect
+	@echo "=== 3. Trylock-with-timeout avoidance ==="
+	./$(DEMO_BIN) timeout
 
 clean:
 	rm -rf $(BUILD_DIR)
