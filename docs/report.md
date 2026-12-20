@@ -34,7 +34,7 @@ Synchronization primitives face a fundamental three-way trade-off between **thro
 
 1. **MCS Queue Lock (Mellor-Crummey & Scott, 1991):** Eliminates global cache-line spinning (as in `ticket`) by giving each thread a private cache-line-aligned queue node (`qnode`), reducing remote cache misses per handoff from O(N) to O(1) while preserving strict FIFO order.
 2. **CNA — Compact NUMA-Aware Locks (Dice & Kogan, EuroSys 2019):** Extends MCS with a holder-owned secondary queue. On release, the holder scans the main queue for the first waiter on the same socket, parking skipped remote waiters in the secondary queue and passing its head pointer through the successor's `spin` word (`0` = wait, `1` = grant/empty, `>1` = grant/`sec_head`). A fixed handover limit flushes the secondary queue to bound starvation. Requires **no extra lock-level array** beyond the `qnode`s themselves.
-3. **ShflLock (Kashyap et al., SOSP 2019):** Generalizes lock-queue shuffling for both NUMA locality and blocking/parking scalability using a dedicated shuffler thread and policy hooks. While more flexible than CNA, it adds structural complexity compared to CNA's inline release-time scan.
+3. **ShflLock (Kashyap et al., SOSP 2019):** Decouples policy (NUMA locality and parking/wake-up) from the critical path by having **waiting threads asynchronously reorder (shuffle) the waiter queue** without requiring extra auxiliary data structures. Unlike CNA's inline release-time scan, ShflLock moves reordering off the unlocker's critical path.
 4. **The Linux Scheduler: A Decade of Wasted Cores (Lozi et al., EuroSys 2016) & Lock-Holder Preemption (LHP):** Demonstrates how scheduling decisions, load imbalance, and preemption interact violently with spinning synchronization. Directly explains the **oversubscription cliff** observed in our experiments whenever thread count (`N = 16, 32`) exceeds logical CPUs (`12`).
 
 ---
@@ -87,7 +87,7 @@ Places the lock, `PTHREAD_PROCESS_SHARED` barrier, shared cache lines, and per-w
   - `make ipc`: all 6 shared-memory locks passed `P = 8` forked processes × `M = 100000` (`actual = 800000`).
   - `make debug-demo`: verified `plain` AB-BA deadlock (`timeout 1` → `exit=124`), `detect` cycle catch (`cycles_detected=1`), and `timeout` recovery (`completed=[10,10], shared=(20,20)`).
 - **Data-race checking:**
-  - **ThreadSanitizer (`-fsanitize=thread` with `setarch x86_64 -R`):** **0 data races** on `mcs`, `cna`, `adaptive_cna` (`EMU_SOCKETS = 2, 3`), and `demo_deadlock` (`detect` & `timeout`).
+  - **ThreadSanitizer (`-fsanitize=thread` with `setarch x86_64 -R`):** **0 data races** on `test_counter` (`mcs`, `cna`, `adaptive_cna`, `EMU_SOCKETS = 2, 3`), `test_mutex_exclusion` (all 6 locks, `N=8, M=20000`, `violations=0`), `bench --pin balanced` (`mcs`, `cna`, `adaptive_cna`, `N=8, cs=500 ns`), and `demo_deadlock` (`detect` & `timeout`).
   - **Valgrind Helgrind:** reported expected false positives (`6 errors from 2 contexts` on `mcs`) because Helgrind only models `pthread_*` synchronization, not C11 `stdatomic` acquire/release edges.
 
 ---
@@ -144,7 +144,22 @@ Adding `--pin balanced` (`tid % S` across emulated sockets) revealed that **Jain
 2. **Oversubscription limitation (`N = 16, 32 > 12 CPUs`, non-yielding spinlocks):** Isolated in Section 5 of `docs/results.md`. Because `ticket`, `mcs`, `cna`, and `adaptive_cna` spin without yielding, lock-holder preemption (LHP) collapses throughput to `<0.001 Mops/s` (p99 `31–487 ms`). Only `pthread` (futex sleep) and `tas` (unfair bypass) sustain throughput.
 3. **Host preemption burst flagged in `results/sweep.csv` (`cs = 50 ns, N = 8`):** All four strict spinlocks collapsed consecutively inside one ~15 s WSL2 scheduling spike (`adaptive_cna` thr CV = `214%`, `ticket` p99 CV = `198%`, `mcs` `187%`, `cna` `136%`). Clean standalone rerun confirmed it was host noise, not a lock defect.
 
-*(Generated plots in `results/`: `throughput_vs_threads_*`, `p99_wait_vs_threads_*`, `fairness_vs_threads_*`, `compare_acna_cna_mcs_*`, `ablation_bar_N8.png`, `thread_vs_process.png`.)*
+*(Generated plots copied to `docs/figures/` for report rendering.)*
+
+![AdaptiveCNA vs CNA vs MCS — Short CS (50 ns)](figures/compare_acna_cna_mcs_short.png)
+*Figure 1: Short CS (50 ns, linear pinning) — AdaptiveCNA reduces p99 and restores fairness at N=8 vs CNA (with the flagged host preemption burst visible in the original sweep); all non-yielding queue locks collapse past 12 CPUs.*
+
+![AdaptiveCNA vs CNA vs MCS — Medium CS (500 ns)](figures/compare_acna_cna_mcs_medium.png)
+*Figure 2: Medium CS (500 ns, linear pinning) — AdaptiveCNA cuts p99 wait by 37% and raises JFI from 0.779 to 0.883 at N=8, at a ~21% throughput cost relative to CNA.*
+
+![AdaptiveCNA vs CNA vs MCS — Long CS (5000 ns)](figures/compare_acna_cna_mcs_long.png)
+*Figure 3: Long CS (5000 ns, linear pinning) — AdaptiveCNA keeps 93.2% of CNA throughput while cutting p99 wait by 50.7% and raising JFI from 0.776 to 0.956 at N=8.*
+
+![AdaptiveCNA Ablation Study at N=8](figures/ablation_bar_N8.png)
+*Figure 4: Single-feature ablation at N=8 (imbalanced 6-vs-2 sockets) — disabling `ADAPT_BATCH` reverts JFI to CNA at 500 ns, while disabling `ADAPT_STARVE` drops JFI from 0.956 to 0.881 at 5000 ns.*
+
+![Thread vs Multi-Process IPC Comparison](figures/thread_vs_process.png)
+*Figure 5: Thread vs POSIX shared-memory multi-process IPC mode at N=8 — throughput stays broadly comparable (95–105% on 5000 ns CS) and fairness matches to 3 decimal places across address spaces.*
 
 ---
 
@@ -167,3 +182,12 @@ Adding `--pin balanced` (`tid % S` across emulated sockets) revealed that **Jain
 3. **Oversubscription awareness (spin-then-park / futex fallback):** Combine AdaptiveCNA with adaptive spinning or `futex` parking when `qdepth` exceeds online CPU count, closing the `N > 12` cliff.
 4. **Native `trylock` on `lock_ops_t`:** Add `int (*trylock)(void *lock, int tid)` using `CAS(&tail, NULL -> node)` so timeout wrappers avoid the extra `held_flag` line.
 5. **Automated statistical rigor:** Add median/IQR reporting and automatic outlier-window detection in `scripts/plot.py`.
+
+---
+
+## 8. References
+
+1. J. M. Mellor-Crummey and M. L. Scott, *"Algorithms for Scalable Synchronization on Shared-Memory Multiprocessors,"* ACM Transactions on Computer Systems (TOCS), 1991.
+2. D. Dice and A. Kogan, *"Compact NUMA-Aware Locks,"* Proceedings of the ACM EuroSys Conference (EuroSys '19), 2019. (Note: no second-hand headline speedup numbers are claimed in this report; CNA is cited strictly for its dual-queue design and constant-space encoding.)
+3. S. Kashyap, I. Calciu, X. Cheng, C. Min, and T. Kim, *"Scalable and Practical Locking with Shuffling,"* Proceedings of the ACM Symposium on Operating Systems Principles (SOSP '19), 2019.
+4. J.-P. Lozi, B. Lepers, J. Funston, F. Gaud, V. Quéma, and A. Fedorova, *"The Linux Scheduler: A Decade of Wasted Cores,"* Proceedings of the ACM EuroSys Conference (EuroSys '16), 2016.

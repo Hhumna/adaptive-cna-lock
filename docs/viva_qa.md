@@ -55,7 +55,7 @@ CNA uses the **same `spin` word** inside each `qnode` to encode three states: `0
 With `tid % 12` pinning and `EMU_SOCKETS = 2` (`0–5 -> socket 0`, `6–11 -> socket 1`), `N = 8` places **6 threads on socket 0** and only **2 threads on socket 1** (a 3:1 imbalance with no oversubscription). Fixed `CNA_LOCAL_THRESHOLD = 64` lets socket 0 run long batches of consecutive handovers while socket 1 waits in the secondary queue — in `cs=50 ns` standalone, socket 0 executed `~149k` ops vs only `~24k` ops per socket-1 thread (**6.2× imbalance**).
 
 ### 13. What is the difference between CNA and ShflLock?
-CNA performs inline release-time queue reordering using a single holder-owned secondary queue and a `spin`-word state encoding (compact, minimal metadata, easy to integrate into existing MCS locks). ShflLock (SOSP 2019) separates policy via a designated shuffler thread and supports richer policies (like blocking/parking), trading simplicity for greater flexibility.
+CNA performs inline release-time queue reordering using a single holder-owned secondary queue and a `spin`-word state encoding (compact, minimal metadata, easy to integrate into existing MCS locks). ShflLock (SOSP 2019) decouples reordering policy from the unlocker's critical path by letting waiting threads asynchronously shuffle the queue themselves (supporting NUMA locality and parking/wake-up without heavy auxiliary data structures).
 
 ---
 
