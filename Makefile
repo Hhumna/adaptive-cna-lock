@@ -61,6 +61,12 @@ test: $(TEST_BINS)
 	./$(BUILD_DIR)/test_counter mcs 8 200000
 	./$(BUILD_DIR)/test_counter mcs 12 200000
 	./$(BUILD_DIR)/test_counter mcs 16 500
+	./$(BUILD_DIR)/test_counter cna 2 200000
+	./$(BUILD_DIR)/test_counter cna 4 200000
+	./$(BUILD_DIR)/test_counter cna 8 200000
+	./$(BUILD_DIR)/test_counter cna 12 200000
+	./$(BUILD_DIR)/test_counter cna 16 500
+	./$(BUILD_DIR)/test_counter cna 32 200
 	./$(BUILD_DIR)/test_mutex_exclusion
 
 bench: $(BENCH_BIN)
