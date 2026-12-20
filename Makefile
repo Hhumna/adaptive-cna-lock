@@ -56,6 +56,11 @@ test: $(TEST_BINS)
 	./$(BUILD_DIR)/test_counter tas 12 200000
 	./$(BUILD_DIR)/test_counter ticket 4 200000
 	./$(BUILD_DIR)/test_counter ticket 12 200000
+	./$(BUILD_DIR)/test_counter mcs 2 200000
+	./$(BUILD_DIR)/test_counter mcs 4 200000
+	./$(BUILD_DIR)/test_counter mcs 8 200000
+	./$(BUILD_DIR)/test_counter mcs 12 200000
+	./$(BUILD_DIR)/test_counter mcs 16 500
 	./$(BUILD_DIR)/test_mutex_exclusion
 
 bench: $(BENCH_BIN)
