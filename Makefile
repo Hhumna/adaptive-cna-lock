@@ -14,17 +14,18 @@ BENCH_OBJS := $(BUILD_DIR)/bench_obj/bench.o \
               $(BUILD_DIR)/bench_obj/stats.o \
               $(BUILD_DIR)/bench_obj/histogram.o
 
-BENCH_BIN  := $(BUILD_DIR)/bench
-TEST_BINS  := $(BUILD_DIR)/test_topology \
-              $(BUILD_DIR)/test_counter \
-              $(BUILD_DIR)/test_mutex_exclusion
+BENCH_BIN   := $(BUILD_DIR)/bench
+IPC_BIN     := $(BUILD_DIR)/ipc_bench
+TEST_BINS   := $(BUILD_DIR)/test_topology \
+               $(BUILD_DIR)/test_counter \
+               $(BUILD_DIR)/test_mutex_exclusion
 
 HEADERS    := $(wildcard include/*.h)
 BENCH_HDRS := $(wildcard src/bench/*.h)
 
-.PHONY: all test bench clean
+.PHONY: all test bench ipc clean
 
-all: $(BENCH_BIN) $(TEST_BINS)
+all: $(BENCH_BIN) $(IPC_BIN) $(TEST_BINS)
 
 $(BUILD_DIR) $(BUILD_DIR)/locks $(BUILD_DIR)/bench_obj:
 	mkdir -p $@
@@ -40,6 +41,9 @@ $(BUILD_DIR)/bench_obj/%.o: src/bench/%.c $(HEADERS) $(BENCH_HDRS) | $(BUILD_DIR
 
 $(BENCH_BIN): $(BENCH_OBJS) $(LOCK_OBJS) $(COMMON_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(IPC_BIN): $(BUILD_DIR)/bench_obj/ipc_bench.o $(BUILD_DIR)/bench_obj/stats.o $(BUILD_DIR)/bench_obj/histogram.o $(COMMON_OBJS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS) -lrt
 
 $(BUILD_DIR)/test_topology: tests/test_topology.c $(COMMON_OBJS)
 	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
@@ -79,6 +83,14 @@ test: $(TEST_BINS)
 
 bench: $(BENCH_BIN)
 	./$(BENCH_BIN) --lock mcs --threads 4 --cs 100 --ncs 100 --duration 1 --runs 1 --warmup 0.2
+
+ipc: $(IPC_BIN)
+	./$(IPC_BIN) --lock pthread --procs 8 --verify 100000
+	./$(IPC_BIN) --lock tas --procs 8 --verify 100000
+	./$(IPC_BIN) --lock ticket --procs 8 --verify 100000
+	./$(IPC_BIN) --lock mcs --procs 8 --verify 100000
+	./$(IPC_BIN) --lock cna --procs 8 --verify 100000
+	./$(IPC_BIN) --lock adaptive_cna --procs 8 --verify 100000
 
 clean:
 	rm -rf $(BUILD_DIR)
