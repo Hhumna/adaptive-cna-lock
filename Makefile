@@ -50,7 +50,12 @@ $(BUILD_DIR)/test_mutex_exclusion: tests/test_mutex_exclusion.c $(LOCK_OBJS) $(C
 
 test: $(TEST_BINS)
 	./$(BUILD_DIR)/test_topology
-	./$(BUILD_DIR)/test_counter
+	./$(BUILD_DIR)/test_counter pthread 4 200000
+	./$(BUILD_DIR)/test_counter pthread 12 200000
+	./$(BUILD_DIR)/test_counter tas 4 200000
+	./$(BUILD_DIR)/test_counter tas 12 200000
+	./$(BUILD_DIR)/test_counter ticket 4 200000
+	./$(BUILD_DIR)/test_counter ticket 12 200000
 	./$(BUILD_DIR)/test_mutex_exclusion
 
 bench: $(BENCH_BIN)
