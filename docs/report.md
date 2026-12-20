@@ -8,7 +8,7 @@
 
 ## Abstract
 
-Lock contention degrades throughput, tail latency, and fairness on multicore systems. Compact NUMA-Aware locks (CNA) reduce cross-socket cache-line transfers by batching same-socket waiters, but a fixed handover threshold can starve minority sockets under asymmetric load and inflate tail latency. This project implements and evaluates five baseline locks (`pthread_mutex`, Test-and-Set spinlock, ticket lock, MCS queue lock, and simplified CNA) alongside **AdaptiveCNA**, which adds queue-depth estimation, low-contention MCS bypass, depth-adaptive batch limits, and an age-based FIFO starvation guard. Across thread-mode and POSIX shared-memory multi-process IPC benchmarks on a 12-CPU WSL2 system (2 emulated sockets), AdaptiveCNA meets our hypothesis on long critical sections (`5000 ns`, 6-vs-2 socket imbalance: **93.2%** of CNA throughput, **-50.7% p99 wait**, Jain's Fairness Index **0.776 → 0.956**). We also honestly report negative results: throughput falls to **79–81%** of CNA on short/medium critical sections due to per-operation `qdepth` and `clock_gettime` overhead, and all non-yielding spinlocks collapse above 12 CPUs due to lock-holder preemption.
+Lock contention degrades throughput, tail latency, and fairness on multicore systems. Compact NUMA-Aware locks (CNA) reduce cross-socket cache-line transfers by batching same-socket waiters, but a fixed handover threshold can starve minority sockets under asymmetric load and inflate tail latency even under symmetric load. This project implements and evaluates five baseline locks (`pthread_mutex`, Test-and-Set spinlock, ticket lock, MCS queue lock, and simplified CNA) alongside **AdaptiveCNA**, which adds queue-depth estimation, low-contention MCS bypass, depth-adaptive batch limits, and an age-based FIFO starvation guard. Across thread-mode and POSIX shared-memory multi-process IPC benchmarks on a 12-CPU WSL2 system (2 emulated sockets), our hypothesis is **partially confirmed**: AdaptiveCNA meets all three targets on long critical sections (`5000 ns`, imbalanced `N=8`: **93.2–101.2%** of CNA throughput, **-50.7% to -76.5% p99 wait**, Jain's Fairness Index **0.776 → 0.950–0.956**) and balanced `N=4` (**93.1–95.4%** throughput, **-78.5% to -79.4% p99 wait**). However, throughput falls to **70.5–82.3%** of CNA on short/medium critical sections at `N=8` (and `82.4%` on balanced `5000 ns, N=8`) due to per-operation `qdepth` RMW and `clock_gettime` overhead. All non-yielding spinlocks collapse above 12 CPUs due to lock-holder preemption.
 
 ---
 
@@ -83,6 +83,7 @@ Places the lock, `PTHREAD_PROCESS_SHARED` barrier, shared cache lines, and per-w
 - **Correctness before benchmarking:**
   - `tests/test_topology.c`: verified CPU-to-socket mapping (`EMU_SOCKETS = 2, 3, 4`) and `pthread_setaffinity_np` pinning.
   - `tests/test_counter.c`: non-atomic shared counter incremented by `N` pinned threads × `M` iterations (`actual == N * M`). All 6 locks passed across `N = 2..12` (plus `16, 32` for `cna`/`adaptive_cna` and all 4 ablation compile combos with `-Werror`).
+  - `tests/test_mutex_exclusion.c`: atomic `inside` invariant (`never > 1` concurrent holder) + non-atomic counter across all 6 locks (`N=8, M=50000`, **0 violations**).
   - `make ipc`: all 6 shared-memory locks passed `P = 8` forked processes × `M = 100000` (`actual = 800000`).
   - `make debug-demo`: verified `plain` AB-BA deadlock (`timeout 1` → `exit=124`), `detect` cycle catch (`cycles_detected=1`), and `timeout` recovery (`completed=[10,10], shared=(20,20)`).
 - **Data-race checking:**
@@ -108,9 +109,15 @@ Places the lock, `PTHREAD_PROCESS_SHARED` barrier, shared cache lines, and per-w
 | 500 | `adaptive_cna` | 0.813 | **79.2%** | **45.7** | **-37.0%** | **0.883** | Driven by `ADAPT_BATCH` |
 | **5000** | `mcs` | 0.171 | 108.9% | 101.2 | -77.9% | 1.000 | |
 | **5000** | `cna` | 0.157 | 100.0% | **458.8** | — | **0.776** | Fixed threshold=64 |
-| **5000** | `adaptive_cna` | **0.147** | **93.2%** | **226.1** | **-50.7%** | **0.956** | **Hypothesis confirmed!** |
+| **5000** | `adaptive_cna` | **0.147** | **93.2%** | **226.1** | **-50.7%** | **0.956** | **Partially confirmed (met here!)** |
 
 *\*Clean standalone 3-run re-check after isolating a host preemption burst in the original sweep (Section 5.4).*
+
+### 5.1b Pinning Policy Check: `linear` vs `balanced` (`dur = 1.0 s`, 5 Runs)
+Adding `--pin balanced` (`tid % S` across emulated sockets) revealed that **Jain's Fairness Index alone hides bursty tail latency**:
+- At `balanced N = 4` (2+2 sockets), `cna` achieves `JFI = 1.000`, **yet its p99 wait spikes to `53.9 µs` (`500 ns`) and `375.2 µs` (`5000 ns`)** due to 64-op socket bursts. `adaptive_cna` cuts p99 to **`11.1 µs` (-79.4%)** and **`80.7 µs` (-78.5%)** while keeping **93.1–95.4%** of CNA throughput (meets all hypothesis targets).
+- At `linear N = 8` (`5000 ns`, 1.0 s), `adaptive_cna` hits **101.2%** of CNA throughput (`0.172 vs 0.170`), **-76.5% p99** (`100.4 vs 427.6 µs`), and `JFI = 0.950 vs 0.776`.
+- At `balanced N = 8`, `adaptive_cna` misses the ≥ 90% throughput target (**70.5%** at `500 ns`, **82.4%** at `5000 ns`), reinforcing our **partially confirmed** verdict. Full table in `docs/results.md`.
 
 ### 5.2 Ablation Study (`N = 8`, `results/ablation_bar_N8.png`)
 
@@ -132,9 +139,9 @@ Places the lock, `PTHREAD_PROCESS_SHARED` barrier, shared cache lines, and per-w
 - Fairness matches to **3 decimal places** (`cs=5000, N=8`: `cna` `0.775 vs 0.777`, `adaptive_cna` `0.949 vs 0.951`).
 - Minor overhead differences at `cs=500, N=8` (`adaptive_cna` `75.2%` P/T) stem from separate `mm_struct` / TLB contexts on OS scheduling switches.
 
-### 5.4 Honest Negative Results & Data Anomalies
-1. **Throughput miss at short/medium CS (`N = 8`):** AdaptiveCNA achieves **81.0%** (`50 ns`) and **79.2%** (`500 ns`) of CNA throughput, missing the `≥ 90%` goal. Cause: global `_Atomic int32_t qdepth` RMW contention on every acquire/release + `clock_gettime` cost relative to a `50–500 ns` CS.
-2. **Oversubscription cliff (`N = 16, 32 > 12 CPUs`):** All non-yielding spinlocks (`ticket`, `mcs`, `cna`, `adaptive_cna`) collapse to `<0.001 Mops/s` (p99 `32–487 ms`) from lock-holder preemption. Only `pthread` (futex sleep) and `tas` (unfair bypass) sustain throughput.
+### 5.4 Honest Negative Results, Oversubscription & Data Anomalies
+1. **Hypothesis verdict — Partially Confirmed (throughput miss on short/medium CS & balanced `N = 8`):** AdaptiveCNA achieves **81.0%** (`50 ns`), **79.2–82.3%** (`500 ns linear`), **70.5%** (`500 ns balanced`), and **82.4%** (`5000 ns balanced`) of CNA throughput — below the ≥ 90% target. Cause: global `_Atomic int32_t qdepth` RMW contention on every acquire/release + `clock_gettime` cost relative to shorter CS lengths.
+2. **Oversubscription limitation (`N = 16, 32 > 12 CPUs`, non-yielding spinlocks):** Isolated in Section 5 of `docs/results.md`. Because `ticket`, `mcs`, `cna`, and `adaptive_cna` spin without yielding, lock-holder preemption (LHP) collapses throughput to `<0.001 Mops/s` (p99 `31–487 ms`). Only `pthread` (futex sleep) and `tas` (unfair bypass) sustain throughput.
 3. **Host preemption burst flagged in `results/sweep.csv` (`cs = 50 ns, N = 8`):** All four strict spinlocks collapsed consecutively inside one ~15 s WSL2 scheduling spike (`adaptive_cna` thr CV = `214%`, `ticket` p99 CV = `198%`, `mcs` `187%`, `cna` `136%`). Clean standalone rerun confirmed it was host noise, not a lock defect.
 
 *(Generated plots in `results/`: `throughput_vs_threads_*`, `p99_wait_vs_threads_*`, `fairness_vs_threads_*`, `compare_acna_cna_mcs_*`, `ablation_bar_N8.png`, `thread_vs_process.png`.)*

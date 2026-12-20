@@ -52,6 +52,8 @@ typedef struct {
 
 typedef struct {
     const char *lock_name;
+    const char *pin_policy;
+    bool        pin_balanced;
     int         lock_kind;
     int         procs;
     uint64_t    cs_ns;
@@ -131,9 +133,8 @@ static void init_pshared_barrier(pthread_barrier_t *b, unsigned count) {
     pthread_barrierattr_destroy(&attr);
 }
 
-static void child_verify_main(shm_region_t *shm, int tid, int ncpus, uint64_t iters) {
-    int cpu = tid % ncpus;
-    pin_thread_to_cpu(cpu);
+static void child_verify_main(shm_region_t *shm, int tid, bool pin_balanced, uint64_t iters) {
+    pin_thread_to_cpu(select_cpu_for_tid(tid, pin_balanced));
 
     pthread_barrier_wait(&shm->barrier);
 
@@ -145,10 +146,9 @@ static void child_verify_main(shm_region_t *shm, int tid, int ncpus, uint64_t it
     _exit(0);
 }
 
-static void child_bench_main(shm_region_t *shm, int tid, int ncpus,
+static void child_bench_main(shm_region_t *shm, int tid, bool pin_balanced,
                              uint64_t cs_ns, uint64_t ncs_ns) {
-    int cpu = tid % ncpus;
-    pin_thread_to_cpu(cpu);
+    pin_thread_to_cpu(select_cpu_for_tid(tid, pin_balanced));
 
     proc_stats_t *st = &shm->stats[tid];
     pthread_barrier_wait(&shm->barrier);
@@ -221,15 +221,16 @@ static void write_csv_row(const ipc_cfg_t *cfg,
 
     if (need_header) {
         fprintf(fp,
-                "mode,lock,threads,cs_ns,ncs_ns,duration_s,warmup_s,run,"
+                "mode,lock,pin,threads,cs_ns,ncs_ns,duration_s,warmup_s,run,"
                 "sockets,emulated,total_ops,throughput_ops_s,"
                 "avg_wait_ns,p50_wait_ns,p99_wait_ns,p999_wait_ns,"
                 "max_wait_ns,jains_fairness,per_thread_ops\n");
     }
 
     fprintf(fp,
-            "process,%s,%d,%llu,%llu,%.3f,%.3f,%d,%d,%d,%llu,%.2f,%.2f,%llu,%llu,%llu,%llu,%.6f,",
+            "process,%s,%s,%d,%llu,%llu,%.3f,%.3f,%d,%d,%d,%llu,%.2f,%.2f,%llu,%llu,%llu,%llu,%.6f,",
             cfg->lock_name,
+            cfg->pin_policy,
             cfg->procs,
             (unsigned long long)cfg->cs_ns,
             (unsigned long long)cfg->ncs_ns,
@@ -266,7 +267,6 @@ static int run_verify(const ipc_cfg_t *cfg) {
     shm_lock_init(&shm->lock, cfg->lock_kind);
     shm->verify_counter = 0;
 
-    int ncpus = get_num_cpus();
     pid_t pids[MAX_THREADS];
     uint64_t t0 = now_ns();
 
@@ -277,7 +277,7 @@ static int run_verify(const ipc_cfg_t *cfg) {
             return -1;
         }
         if (pid == 0) {
-            child_verify_main(shm, i, ncpus, cfg->verify_iters);
+            child_verify_main(shm, i, cfg->pin_balanced, cfg->verify_iters);
         }
         pids[i] = pid;
     }
@@ -317,7 +317,6 @@ static int run_once(const ipc_cfg_t *cfg, int run_idx) {
     atomic_init(&shm->phase, PHASE_WARMUP);
     shm_lock_init(&shm->lock, cfg->lock_kind);
 
-    int ncpus = get_num_cpus();
     pid_t pids[MAX_THREADS];
 
     for (int i = 0; i < cfg->procs; i++) {
@@ -334,7 +333,7 @@ static int run_once(const ipc_cfg_t *cfg, int run_idx) {
             return -1;
         }
         if (pid == 0) {
-            child_bench_main(shm, i, ncpus, cfg->cs_ns, cfg->ncs_ns);
+            child_bench_main(shm, i, cfg->pin_balanced, cfg->cs_ns, cfg->ncs_ns);
         }
         pids[i] = pid;
     }
@@ -411,7 +410,7 @@ static int run_once(const ipc_cfg_t *cfg, int run_idx) {
 
 static void print_usage(const char *prog) {
     fprintf(stderr,
-            "Usage: %s --lock <name> --procs P [--verify M] "
+            "Usage: %s --lock <name> --procs P [--verify M] [--pin linear|balanced] "
             "[--cs ns] [--ncs ns] [--duration s] [--warmup s] [--runs R] [--csv out.csv]\n",
             prog);
 }
@@ -419,6 +418,8 @@ static void print_usage(const char *prog) {
 int main(int argc, char **argv) {
     ipc_cfg_t cfg = {
         .lock_name    = NULL,
+        .pin_policy   = "linear",
+        .pin_balanced = false,
         .lock_kind    = -1,
         .procs        = 4,
         .cs_ns        = 500,
@@ -439,6 +440,7 @@ int main(int argc, char **argv) {
         {"duration", required_argument, NULL, 'd'},
         {"warmup",   required_argument, NULL, 'w'},
         {"runs",     required_argument, NULL, 'r'},
+        {"pin",      required_argument, NULL, 'P'},
         {"verify",   required_argument, NULL, 'v'},
         {"csv",      required_argument, NULL, 'o'},
         {"help",     no_argument,       NULL, 'h'},
@@ -446,7 +448,7 @@ int main(int argc, char **argv) {
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "l:p:c:n:d:w:r:v:o:h", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "l:p:c:n:d:w:r:P:v:o:h", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'l': cfg.lock_name = optarg; break;
             case 'p': cfg.procs = atoi(optarg); break;
@@ -455,6 +457,18 @@ int main(int argc, char **argv) {
             case 'd': cfg.duration_s = strtod(optarg, NULL); break;
             case 'w': cfg.warmup_s = strtod(optarg, NULL); break;
             case 'r': cfg.runs = atoi(optarg); break;
+            case 'P':
+                if (strcmp(optarg, "linear") == 0) {
+                    cfg.pin_policy = "linear";
+                    cfg.pin_balanced = false;
+                } else if (strcmp(optarg, "balanced") == 0) {
+                    cfg.pin_policy = "balanced";
+                    cfg.pin_balanced = true;
+                } else {
+                    fprintf(stderr, "error: --pin must be 'linear' or 'balanced'\n");
+                    return 1;
+                }
+                break;
             case 'v': cfg.verify_iters = strtoull(optarg, NULL, 10); break;
             case 'o': cfg.csv_path = optarg; break;
             case 'h':

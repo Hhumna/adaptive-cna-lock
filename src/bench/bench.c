@@ -42,6 +42,8 @@ _Static_assert(sizeof(thread_stats_t) % CACHE_LINE_SIZE == 0,
 
 typedef struct {
     const char *lock_name;
+    const char *pin_policy;
+    bool        pin_balanced;
     int         threads;
     uint64_t    cs_ns;
     uint64_t    ncs_ns;
@@ -60,7 +62,7 @@ typedef struct {
     thread_stats_t    *stats;
     uint64_t           cs_ns;
     uint64_t           ncs_ns;
-    int                ncpus;
+    bool               pin_balanced;
 } run_ctx_t;
 
 typedef struct {
@@ -99,7 +101,7 @@ static void *worker_main(void *arg) {
     int tid = wa->tid;
     thread_stats_t *st = &ctx->stats[tid];
 
-    int cpu = tid % ctx->ncpus;
+    int cpu = select_cpu_for_tid(tid, ctx->pin_balanced);
     int rc = pin_thread_to_cpu(cpu);
     if (rc != 0) {
         fprintf(stderr, "warn: pin_thread_to_cpu(%d) failed: %d\n", cpu, rc);
@@ -185,15 +187,16 @@ static void write_csv_row(const bench_cfg_t *cfg,
 
     if (need_header) {
         fprintf(fp,
-                "lock,threads,cs_ns,ncs_ns,duration_s,warmup_s,run,"
+                "lock,pin,threads,cs_ns,ncs_ns,duration_s,warmup_s,run,"
                 "sockets,emulated,total_ops,throughput_ops_s,"
                 "avg_wait_ns,p50_wait_ns,p99_wait_ns,p999_wait_ns,"
                 "max_wait_ns,jains_fairness,per_thread_ops\n");
     }
 
     fprintf(fp,
-            "%s,%d,%llu,%llu,%.3f,%.3f,%d,%d,%d,%llu,%.2f,%.2f,%llu,%llu,%llu,%llu,%.6f,",
+            "%s,%s,%d,%llu,%llu,%.3f,%.3f,%d,%d,%d,%llu,%.2f,%.2f,%llu,%llu,%llu,%llu,%.6f,",
             cfg->lock_name,
+            cfg->pin_policy,
             cfg->threads,
             (unsigned long long)cfg->cs_ns,
             (unsigned long long)cfg->ncs_ns,
@@ -255,9 +258,9 @@ static int run_once(const bench_cfg_t *cfg, const lock_ops_t *ops, int run_idx) 
         .phase   = &phase,
         .shared  = shared,
         .stats   = stats,
-        .cs_ns   = cfg->cs_ns,
-        .ncs_ns  = cfg->ncs_ns,
-        .ncpus   = get_num_cpus(),
+        .cs_ns        = cfg->cs_ns,
+        .ncs_ns       = cfg->ncs_ns,
+        .pin_balanced = cfg->pin_balanced,
     };
 
     pthread_t threads[MAX_THREADS];
@@ -367,21 +370,23 @@ static int run_once(const bench_cfg_t *cfg, const lock_ops_t *ops, int run_idx) 
 static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s --lock <name> --threads N --cs <ns> --ncs <ns> "
-            "--duration <sec> --runs R [--warmup <sec>] [--csv out.csv]\n"
+            "--duration <sec> --runs R [--warmup <sec>] [--pin linear|balanced] [--csv out.csv]\n"
             "Locks: pthread, tas, ticket, mcs, cna, adaptive_cna\n",
             prog);
 }
 
 int main(int argc, char **argv) {
     bench_cfg_t cfg = {
-        .lock_name  = NULL,
-        .threads    = 4,
-        .cs_ns      = 100,
-        .ncs_ns     = 100,
-        .duration_s = 2.0,
-        .warmup_s   = 0.5,
-        .runs       = 1,
-        .csv_path   = NULL,
+        .lock_name    = NULL,
+        .pin_policy   = "linear",
+        .pin_balanced = false,
+        .threads      = 4,
+        .cs_ns        = 100,
+        .ncs_ns       = 100,
+        .duration_s   = 2.0,
+        .warmup_s     = 0.5,
+        .runs         = 1,
+        .csv_path     = NULL,
     };
 
     static const struct option long_opts[] = {
@@ -392,13 +397,14 @@ int main(int argc, char **argv) {
         {"duration", required_argument, NULL, 'd'},
         {"warmup",   required_argument, NULL, 'w'},
         {"runs",     required_argument, NULL, 'r'},
+        {"pin",      required_argument, NULL, 'p'},
         {"csv",      required_argument, NULL, 'o'},
         {"help",     no_argument,       NULL, 'h'},
         {NULL, 0, NULL, 0},
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "l:t:c:n:d:w:r:o:h", long_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "l:t:c:n:d:w:r:p:o:h", long_opts, NULL)) != -1) {
         switch (opt) {
             case 'l': cfg.lock_name = optarg; break;
             case 't': cfg.threads = atoi(optarg); break;
@@ -407,6 +413,18 @@ int main(int argc, char **argv) {
             case 'd': cfg.duration_s = strtod(optarg, NULL); break;
             case 'w': cfg.warmup_s = strtod(optarg, NULL); break;
             case 'r': cfg.runs = atoi(optarg); break;
+            case 'p':
+                if (strcmp(optarg, "linear") == 0) {
+                    cfg.pin_policy = "linear";
+                    cfg.pin_balanced = false;
+                } else if (strcmp(optarg, "balanced") == 0) {
+                    cfg.pin_policy = "balanced";
+                    cfg.pin_balanced = true;
+                } else {
+                    fprintf(stderr, "error: --pin must be 'linear' or 'balanced'\n");
+                    return 1;
+                }
+                break;
             case 'o': cfg.csv_path = optarg; break;
             case 'h':
             default:

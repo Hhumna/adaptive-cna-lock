@@ -94,6 +94,43 @@ int pin_thread_to_cpu(int cpu) {
     return pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
 }
 
+int select_cpu_for_tid(int tid, bool balanced) {
+    topology_init();
+    if (tid < 0) {
+        tid = 0;
+    }
+    if (!balanced || g_num_sockets <= 1) {
+        return tid % g_num_cpus;
+    }
+
+    int target_sock = tid % g_num_sockets;
+    int ordinal = tid / g_num_sockets;
+    int count = 0;
+    int match = -1;
+
+    for (int cpu = 0; cpu < g_num_cpus; cpu++) {
+        if (get_socket_of_cpu(cpu) == target_sock) {
+            count++;
+        }
+    }
+    if (count == 0) {
+        return tid % g_num_cpus;
+    }
+
+    int wanted = ordinal % count;
+    int idx = 0;
+    for (int cpu = 0; cpu < g_num_cpus; cpu++) {
+        if (get_socket_of_cpu(cpu) == target_sock) {
+            if (idx == wanted) {
+                match = cpu;
+                break;
+            }
+            idx++;
+        }
+    }
+    return (match >= 0) ? match : (tid % g_num_cpus);
+}
+
 int get_socket_of_cpu(int cpu) {
     topology_init();
     if (cpu < 0 || cpu >= g_num_cpus) {

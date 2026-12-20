@@ -26,6 +26,14 @@ bool topology_is_emulated(void);
 int pin_thread_to_cpu(int cpu);
 
 /*
+ * Map logical thread ID `tid` to a CPU ID under policy:
+ *   balanced == false ("linear")   : tid % get_num_cpus()
+ *   balanced == true  ("balanced") : target socket = tid % get_num_sockets(),
+ *                                    round-robin across CPUs on that socket.
+ */
+int select_cpu_for_tid(int tid, bool balanced);
+
+/*
  * Map a logical CPU ID to its socket / NUMA node ID in [0, get_num_sockets()).
  * Returns -1 if cpu is out of range.
  */
