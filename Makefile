@@ -1,0 +1,49 @@
+CC      := gcc
+CFLAGS  := -O2 -Wall -Wextra -pthread -std=c11 -D_GNU_SOURCE -Iinclude
+LDFLAGS := -pthread
+
+BUILD_DIR := build
+
+LOCK_SRCS  := $(wildcard src/locks/*.c)
+LOCK_OBJS  := $(patsubst src/locks/%.c,$(BUILD_DIR)/locks/%.o,$(LOCK_SRCS))
+
+BENCH_OBJS := $(BUILD_DIR)/bench/bench.o \
+              $(BUILD_DIR)/bench/stats.o \
+              $(BUILD_DIR)/bench/histogram.o
+
+BENCH_BIN  := $(BUILD_DIR)/bench_runner
+TEST_BINS  := $(BUILD_DIR)/test_counter $(BUILD_DIR)/test_mutex_exclusion
+
+HEADERS    := $(wildcard include/*.h)
+
+.PHONY: all test bench clean
+
+all: $(BENCH_BIN) $(TEST_BINS)
+
+$(BUILD_DIR)/locks $(BUILD_DIR)/bench:
+	mkdir -p $@
+
+$(BUILD_DIR)/locks/%.o: src/locks/%.c $(HEADERS) | $(BUILD_DIR)/locks
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/bench/%.o: src/bench/%.c $(HEADERS) | $(BUILD_DIR)/bench
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BENCH_BIN): $(BENCH_OBJS) $(LOCK_OBJS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(BUILD_DIR)/test_counter: tests/test_counter.c $(LOCK_OBJS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+$(BUILD_DIR)/test_mutex_exclusion: tests/test_mutex_exclusion.c $(LOCK_OBJS)
+	$(CC) $(CFLAGS) $^ -o $@ $(LDFLAGS)
+
+test: $(TEST_BINS)
+	./$(BUILD_DIR)/test_counter
+	./$(BUILD_DIR)/test_mutex_exclusion
+
+bench: $(BENCH_BIN)
+	./$(BENCH_BIN)
+
+clean:
+	rm -rf $(BUILD_DIR)
